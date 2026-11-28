@@ -101,6 +101,7 @@ export PATH="$HOME/.cargo/bin:$PATH"
 
 export VOLTA_HOME="$HOME/.volta"
 export PATH="$VOLTA_HOME/bin:$PATH"
+export PATH="$HOME/.local/bin:$PATH"
 
 # RIPGREP
 export RIPGREP_CONFIG_PATH="$HOME/.rgconfig"
