@@ -40,7 +40,7 @@ local function font_stack(family)
   return wezterm.font_with_fallback(stack)
 end
 
-config.font = font_stack 'IBM Plex Mono'
+config.font = font_stack 'Anoxia'
 
 -- Swap the main font for the focused window. set_config_overrides applies
 -- immediately, so there's no config reload involved -- which matters because
