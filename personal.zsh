@@ -4,6 +4,7 @@ export BRANCH_PREFIX=olex
 [[ -d /usr/local/bin ]] && export PATH="/usr/local/bin:$PATH"
 
 alias cl="claude --permission-mode=auto"
+alias cx="claude"
 alias bop="python3 $DOTFILES_DIR/.local/bin/pr-status.py"
 alias syncmovies="rclone copy whatbox:files movies: --include '*.mkv' -P"
 

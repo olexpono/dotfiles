@@ -1,0 +1,277 @@
+#!/usr/bin/env python3
+"""Hand a task to a free Stratus environment, shown as its own Rex session.
+
+  dispatch "<task>" [--slug SLUG] [--dry-run]
+  dispatch attach SLUG      reopen a Rex session on a dispatched env's tmux,
+                            or resume its Claude session if tmux is gone
+
+Each dispatch is logged to ~/olex_vault/dispatches/<year>W<week>.md (append-only) with its
+dispatch ID, which is also the remote Claude session ID.
+
+Spec: ~/code/dotfiles/.olexpono/2026-12-plan-stratus-dispatch/spec.md
+"""
+import argparse, base64, datetime, json, os, re, shutil, subprocess, sys, uuid
+
+CAP = 8  # most Stratus envs allowed to be running
+PREFIX = "🌐 "
+STATE = os.path.expanduser("~/.local/state/dispatch/envs.json")
+# Obsidian vault: an append-only log, plus one note per long prompt.
+VAULT = os.path.expanduser(os.environ.get("DISPATCH_VAULT", "~/olex_vault"))
+LOG_DIR = "dispatches"  # one note per ISO week, e.g. dispatches/2026W52.md
+PROMPT_DIR = "dispatches/prompts"
+LONG_PROMPT_WORDS = 300
+IDLE_THREAD = {"idle", "completed", "failed", "cancelled", "canceled", "error", "interrupted"}
+STRATUS = shutil.which("stratus") or os.path.expanduser("~/.local/bin/stratus")
+REX = shutil.which("rex") or (
+    "/Users/olex/Library/Application Support/com.superlogical.rex/RexServer/"
+    "Versions/Current/Rex Server.app/Contents/MacOS/rex")
+
+# Runs on the env: keeps Claude in a tmux session so it survives a dropped
+# connection, and reattaches if that session already exists. $3 is the Claude
+# session ID: a new dispatch starts Claude with it, and attach resumes it when
+# the tmux session is gone.
+REMOTE = r'''
+n="$1"; sid="$3"; d="$HOME/.dispatch"; mkdir -p "$d"
+if [ -n "$2" ]; then
+  printf %s "$2" | base64 -d > "$d/$n.prompt"
+  run='claude --session-id '"$sid"' --permission-mode=auto "$(cat "$HOME/.dispatch/'"$n"'.prompt")"; exec "${SHELL:-bash}" -l'
+else
+  run='claude --resume '"$sid"' --permission-mode=auto; exec "${SHELL:-bash}" -l'
+fi
+if command -v tmux >/dev/null 2>&1; then
+  exec tmux new-session -A -s "$n" "${SHELL:-bash} -lc '$run'"
+fi
+echo "dispatch: tmux not found on this env; Claude will not survive a disconnect" >&2
+exec "${SHELL:-bash}" -lc "$run"
+'''
+
+PROMPT = """{task}
+
+(Dispatched from home. This Stratus environment may be reused from an earlier
+task: check `git status` first and don't discard anything uncommitted. Fetch
+and create your own branch from origin/main named olex/{slug}, unless the task
+says to continue an existing branch.)"""
+
+
+def die(msg):
+    print(f"dispatch: {msg}", file=sys.stderr)
+    sys.exit(1)
+
+
+def run(argv, **kw):
+    return subprocess.run(argv, capture_output=True, text=True, **kw)
+
+
+def run_json(argv):
+    p = run(argv)
+    if p.returncode != 0:
+        die(f"{' '.join(argv[:3])} failed: {p.stderr.strip() or p.stdout.strip()}")
+    return json.loads(p.stdout)
+
+
+def as_list(d):
+    if isinstance(d, list):
+        return d
+    return next((v for v in d.values() if isinstance(v, list)), [])
+
+
+def slugify(text):
+    words = re.sub(r"[^a-z0-9]+", " ", text.lower()).split()[:6]
+    slug = ""
+    for w in words:
+        if slug and len(slug) + 1 + len(w) > 40:
+            break
+        slug = f"{slug}-{w}" if slug else w[:40]
+    return slug or "task"
+
+
+def load_state():
+    try:
+        with open(STATE) as f:
+            return json.load(f)
+    except (FileNotFoundError, json.JSONDecodeError):
+        return {}
+
+
+def save_state(state):
+    os.makedirs(os.path.dirname(STATE), exist_ok=True)
+    with open(STATE, "w") as f:
+        json.dump(state, f, indent=1)
+
+
+def live_sessions():
+    """IDs of sessions on the local Rex server."""
+    p = run([REX, "ls", "--json"])
+    if p.returncode != 0:
+        die(f"rex ls failed: {p.stderr.strip()}")
+    ids = set()
+    for s in as_list(json.loads(p.stdout)):
+        sid = s.get("session_id") or s.get("id")
+        if sid:
+            ids.add(sid)
+    return ids
+
+
+def running(env):
+    return env.get("phase") == "ENVIRONMENT_PHASE_RUNNING"
+
+
+def has_dispatch_tmux(env_id):
+    """A running env still holding a dispatch tmux session is busy, even if
+    its Rex session was closed."""
+    p = run([STRATUS, "exec", env_id, "--non-interactive", "--no-bootstrap", "--",
+             "sh", "-c", "tmux ls -F '#S' 2>/dev/null | grep -q '^dispatch-'"], timeout=60)
+    return p.returncode == 0
+
+
+def ssh_argv(env_id, name, claude_session, prompt=""):
+    b64 = base64.b64encode(prompt.encode()).decode() if prompt else ""
+    return [STRATUS, "ssh", env_id, "--start", "--non-interactive", "--",
+            "sh", "-c", REMOTE, "dispatch", name, b64, claude_session]
+
+
+def log_dispatch(dispatch_id, when, slug, env, task):
+    """Append an entry to this ISO week's dispatch note, under a header for the
+    day. A prompt over LONG_PROMPT_WORDS words goes in its own note, linked
+    from the entry."""
+    if not os.path.isdir(VAULT):
+        print(f"dispatch: vault {VAULT} not found; not logged", file=sys.stderr)
+        return
+    year, week, _ = when.isocalendar()
+    week_note = f"{year}W{week:02d}"
+    day = when.strftime("%Y-%m-%d")
+    meta = [
+        f"- Dispatch ID (Claude session): `{dispatch_id}`",
+        f"- Environment: {env.get('name', slug)} (`{env['id']}`)",
+        f"- Rex session: {PREFIX}{slug}",
+        f"- Resume: `stratus ssh {env['id']} --start -- claude --resume {dispatch_id}`",
+    ]
+    if len(task.split()) > LONG_PROMPT_WORDS:
+        title = f"{day} {slug} {dispatch_id[:8]}"
+        os.makedirs(os.path.join(VAULT, PROMPT_DIR), exist_ok=True)
+        with open(os.path.join(VAULT, PROMPT_DIR, title + ".md"), "x") as f:
+            f.write(f"---\ndispatch_id: {dispatch_id}\nenv_id: {env['id']}\n"
+                    f"dispatched: {when.isoformat(timespec='seconds')}\n---\n\n"
+                    f"Log: [[{LOG_DIR}/{week_note}]]\n\n{task}\n")
+        prompt = [f"- Prompt ({len(task.split())} words): [[{PROMPT_DIR}/{title}]]"]
+    else:
+        prompt = ["- Prompt:", ""] + ["  > " + line for line in task.splitlines()]
+    os.makedirs(os.path.join(VAULT, LOG_DIR), exist_ok=True)
+    path = os.path.join(VAULT, LOG_DIR, week_note + ".md")
+    existing = open(path).read() if os.path.exists(path) else None
+    lines = []
+    if existing is None:
+        lines += [f"# Dispatches {year} week {week}", "",
+                  "Append-only. Written by `dispatch` (~/code/dotfiles/.local/bin/dispatch)."]
+    day_header = f"## {day} ({when.strftime('%a')})"
+    if existing is None or day_header not in existing.splitlines():
+        lines += ["", day_header]
+    lines += ["", f"### {when.strftime('%H:%M')} · {slug}"] + meta + prompt
+    with open(path, "a") as f:
+        f.write("\n".join(lines) + "\n")
+
+
+def open_session(slug, argv):
+    p = run([REX, "new", PREFIX + slug, "--window", "agent", "--json", "--"] + argv)
+    if p.returncode != 0:
+        die(f"rex new failed: {p.stderr.strip()}")
+    return json.loads(p.stdout)["session_id"]
+
+
+def pick_env(envs, state, sessions):
+    busy_threads = {t.get("envId") for t in as_list(run_json([STRATUS, "agent", "list", "--json"]))
+                    if (t.get("phase") or {}).get("kind", t.get("status")) not in IDLE_THREAD}
+    busy = []
+    candidates = []
+    for e in envs:
+        rec = state.get(e["id"])
+        if rec and rec.get("session_id") in sessions:
+            busy.append((e, "open Rex session"))
+        elif e["id"] in busy_threads:
+            busy.append((e, "active Stratus agent thread"))
+        else:
+            candidates.append(e)
+    # Running first (no start-up wait), then most recently started.
+    candidates.sort(key=lambda e: e.get("lastStartedAt") or "", reverse=True)
+    candidates.sort(key=lambda e: not running(e))
+    for e in candidates:
+        if running(e) and has_dispatch_tmux(e["id"]):
+            busy.append((e, "dispatch tmux session still running"))
+            continue
+        return e, busy
+    return None, busy
+
+
+def dispatch(task, slug, dry_run):
+    slug = slugify(slug or task)
+    state = load_state()
+    sessions = live_sessions()
+    envs = as_list(run_json([STRATUS, "env", "list", "--json"]))
+    n_running = sum(running(e) for e in envs)
+
+    env, busy = pick_env(envs, state, sessions)
+    if env is not None and not running(env) and n_running >= CAP:
+        env = None  # starting it would exceed the cap
+    if env is None:
+        if n_running >= CAP:
+            lines = "\n".join(f"  {e['name']} ({e['id']}): {why}" for e, why in busy)
+            die(f"{n_running} environments are running (cap {CAP}); none is free.\n{lines}")
+        if not envs:
+            die("no existing environment to copy a project from; create one in Stratus first")
+        project = max(envs, key=lambda e: e.get("createdAt") or "")["projectId"]
+        if dry_run:
+            print(f"would create a new env in project {project} named {slug}")
+            return
+        created = run_json([STRATUS, "env", "create", "--project", project, "--defaults",
+                            "--name", slug, "--wait", "--json", "--non-interactive"])
+        env = created.get("environment", created)
+    elif dry_run:
+        print(f"would reuse {env['name']} ({env['id']}, {env.get('phase')}) as {PREFIX}{slug}")
+        return
+    else:
+        if run([STRATUS, "env", "rename", env["id"], slug, "--non-interactive"]).returncode == 0:
+            env["name"] = slug
+
+    task = task.strip()
+    dispatch_id = str(uuid.uuid4())
+    when = datetime.datetime.now().astimezone()
+    prompt = PROMPT.format(task=task, slug=slug)
+    sid = open_session(slug, ssh_argv(env["id"], f"dispatch-{slug}", dispatch_id, prompt))
+    state[env["id"]] = {"session_id": sid, "slug": slug, "task": task,
+                        "dispatch_id": dispatch_id,
+                        "dispatched_at": when.isoformat(timespec="seconds")}
+    save_state(state)
+    log_dispatch(dispatch_id, when, slug, env, task)
+    print(f"Dispatched to Rex session '{PREFIX}{slug}' on env {env['id']} "
+          f"(dispatch ID {dispatch_id}).")
+
+
+def attach(slug):
+    state = load_state()
+    match = [(eid, r) for eid, r in state.items() if r.get("slug") == slug]
+    if not match:
+        die(f"no dispatched task with slug {slug!r}")
+    eid, rec = match[-1]
+    if not rec.get("dispatch_id"):
+        die(f"{slug!r} was dispatched before dispatch IDs existed; can't resume it")
+    rec["session_id"] = open_session(slug, ssh_argv(eid, f"dispatch-{slug}", rec["dispatch_id"]))
+    save_state(state)
+    print(f"Reattached '{PREFIX}{slug}' on env {eid}.")
+
+
+def main():
+    if len(sys.argv) > 1 and sys.argv[1] == "attach":
+        if len(sys.argv) != 3:
+            die("usage: dispatch attach SLUG")
+        return attach(sys.argv[2])
+    ap = argparse.ArgumentParser(prog="dispatch", description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("task")
+    ap.add_argument("--slug")
+    ap.add_argument("--dry-run", action="store_true", help="say which env would be used; change nothing")
+    a = ap.parse_args()
+    dispatch(a.task, a.slug, a.dry_run)
+
+
+if __name__ == "__main__":
+    main()

@@ -85,6 +85,27 @@ link_wezterm() {
 
 link_wezterm
 
+link_rex() {
+    script_dir=$(dirname "$(readlink -f "$0")")
+
+    mkdir -p ~/.config
+    rm -rf ~/.config/rex
+    ln -s "$script_dir/.config/rex" ~/.config/rex
+}
+
+link_rex
+
+link_local_bin() {
+    script_dir=$(dirname "$(readlink -f "$0")")
+
+    mkdir -p ~/.local/bin
+    for name in dispatch; do
+        ln -sfn "$script_dir/.local/bin/$name" ~/.local/bin/$name
+    done
+}
+
+link_local_bin
+
 git clone https://github.com/zsh-users/zsh-autosuggestions ${ZSH_CUSTOM:-~/.oh-my-zsh/custom}/plugins/zsh-autosuggestions
 git clone https://github.com/zsh-users/zsh-completions.git ${ZSH_CUSTOM:-${ZSH:-~/.oh-my-zsh}/custom}/plugins/zsh-completions
 git clone https://github.com/zsh-users/zsh-history-substring-search ${ZSH_CUSTOM:-~/.oh-my-zsh/custom}/plugins/zsh-history-substring-search
