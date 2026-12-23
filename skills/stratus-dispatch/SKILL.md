@@ -11,11 +11,16 @@ runs inside tmux, so it survives a dropped connection. The work shows up as a
 Rex session named `🌐 <slug>`, with its tab labeled `agent`.
 
 ## Steps
-1. Write the task as a self-contained prompt. The remote Claude knows nothing
-   of this conversation, so include:
-   - the goal
-   - relevant file paths, PR numbers, Jira keys and branch names
-   - what "done" means (for example: open a draft PR)
+1. Use the user's text after "dispatch" as the prompt, **verbatim**. Don't
+   rephrase it, expand it, add goals, constraints, commands or a definition of
+   done, and don't investigate anything before dispatching. Trust the remote
+   Claude to work out what the task needs.
+   - Only exception: if the text points at something from this conversation
+     ("these PRs", "that file", "the bug above"), replace or append just enough
+     to make it a complete request (for example the actual PR URLs or file
+     paths). Add nothing beyond that.
+   - Quote it so the shell passes it through unchanged (use a quoted heredoc,
+     `"$(cat <<'EOF' ... EOF)"`, if it has quotes, `$` or backticks).
 2. Choose a short slug (2 to 5 words, kebab-case) that says what the task is.
 3. Run it:
    ```sh
@@ -40,6 +45,6 @@ Rex session named `🌐 <slug>`, with its tab labeled `agent`.
 - **Where it runs:** dispatch reuses an idle environment (renaming it to the
   slug), or creates one. It refuses when 8 environments are already running.
   If it does, tell the user which environments it listed as busy.
-- **Branches:** the prompt already tells the remote Claude to make its own
-  branch from origin/main. If the task continues an existing branch or PR,
-  say so in the prompt.
+- **Branches:** the `dispatch` script itself appends a note: if a branch makes
+  sense, name it `olex/<slug>`, from main unless the task says otherwise.
+  Don't add branch guidance to the prompt.

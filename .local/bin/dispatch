@@ -48,9 +48,9 @@ exec "${SHELL:-bash}" -lc "$run"
 PROMPT = """{task}
 
 (Dispatched from home. This Stratus environment may be reused from an earlier
-task: check `git status` first and don't discard anything uncommitted. Fetch
-and create your own branch from origin/main named olex/{slug}, unless the task
-says to continue an existing branch.)"""
+task: check `git status` first and don't discard anything uncommitted. If it
+makes sense to make a branch from this task, use 'olex/{slug}', from main if
+not otherwise specified.)"""
 
 
 def die(msg):
