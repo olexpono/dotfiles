@@ -27,11 +27,31 @@ Rex session named `🌐 <slug>`, with its tab labeled `agent`.
    dispatch "<prompt>" --slug <slug>
    ```
    One task per call. For several tasks, call it once per task.
-4. Report the session name it prints, and stop. This is fire and forget: don't
-   watch the session or poll it unless the user asks.
+   Give the Bash call a 600000 ms timeout: starting a stopped env can take
+   several minutes. Start the launch check (step 5) only after this returns.
+4. Report the session name it prints.
+5. Verify it launched: a dispatch can print success and still never start
+   Claude (for example, ssh to a cold env exits early and Rex closes the tab).
+   Run this with Bash `run_in_background: true`, in the same turn:
+   ```sh
+   sleep 180; dispatch check <slug>
+   ```
+   Then stop; you'll be re-invoked when it exits.
+   - Exit 0: launched. Say nothing more unless the user is waiting on it.
+   - Exit 1: run `dispatch retry <slug>` (same env, same task, new dispatch
+     ID, logged with a note), then schedule the same background check once
+     more. Retry **at most once** per dispatch. If the second check also
+     fails, tell the user the slug, the reason `check` printed, and stop.
+   Beyond this launch check, it's fire and forget: don't watch the session or
+   poll it unless the user asks.
 
 ## Notes
 - `dispatch --dry-run "<prompt>"` shows which environment would be used and changes nothing.
+- `--new` always creates a fresh environment instead of reusing an idle one.
+  Use it when the user asks for a new environment.
+- `dispatch check <slug>` exits 0 if the remote Claude's tmux session or
+  session file exists, 1 if it never launched (it prints why).
+  `dispatch retry <slug>` relaunches a dispatch that `check` says never launched.
 - `dispatch attach <slug>` reopens a Rex session on a dispatched task's tmux,
   for example after its session was closed. If the tmux session is gone, it
   resumes the remote Claude session instead.
