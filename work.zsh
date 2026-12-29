@@ -99,6 +99,34 @@ ensure_olexpono_excluded() {
 }
 ensure_olexpono_excluded
 
+# Log acli into Jira with $JIRA_API_TOKEN, at most once a day (15 min after a
+# failure). A mkdir lock keeps tabs opened back to back from each logging in;
+# it runs in the background so shell startup doesn't wait on Atlassian.
+acli_auto_login() {
+  (( $+commands[acli] )) && [[ -n $JIRA_API_TOKEN ]] || return 0
+
+  local dir=${XDG_STATE_HOME:-$HOME/.local/state}/acli-login
+  mkdir -p $dir
+  # (N.mm-X): exists and was modified less than X minutes ago.
+  local recent=( $dir/ok(N.mm-1440) $dir/fail(N.mm-15) )
+  (( ${#recent} )) && return 0
+
+  # Clear a lock left by a login that died more than 5 minutes ago.
+  local stale=( $dir/lock(N/mm+5) )
+  (( ${#stale} )) && rmdir $dir/lock 2>/dev/null
+  mkdir $dir/lock 2>/dev/null || return 0
+
+  {
+    if bash $DOTFILES_DIR/.local/bin/setup-jira >$dir/last.log 2>&1; then
+      rm -f $dir/fail; touch $dir/ok
+    else
+      touch $dir/fail
+    fi
+    rmdir $dir/lock
+  } &!
+}
+acli_auto_login
+
 worktree() {
   local name="${1:?usage: worktree <worktree-name> [branch-name] [args...]}"
   shift || return 1
