@@ -106,6 +106,21 @@ link_local_bin() {
 
 link_local_bin
 
+# Auto-approve obsidian's project MCP servers (.mcp.json, e.g. chrome-devtools)
+# so Claude doesn't stop for approval on startup in fresh envs.
+# settings.local.json is gitignored in obsidian; merge so other keys survive.
+enable_obsidian_mcp() {
+    local dir="/workspaces/obsidian/.claude"
+    local file="$dir/settings.local.json"
+    [ -d /workspaces/obsidian ] && command -v jq &> /dev/null || return 0
+
+    mkdir -p "$dir"
+    [ -s "$file" ] || echo '{}' > "$file"
+    jq '.enableAllProjectMcpServers = true' "$file" > "$file.tmp" && mv "$file.tmp" "$file"
+}
+
+enable_obsidian_mcp
+
 git clone https://github.com/zsh-users/zsh-autosuggestions ${ZSH_CUSTOM:-~/.oh-my-zsh/custom}/plugins/zsh-autosuggestions
 git clone https://github.com/zsh-users/zsh-completions.git ${ZSH_CUSTOM:-${ZSH:-~/.oh-my-zsh}/custom}/plugins/zsh-completions
 git clone https://github.com/zsh-users/zsh-history-substring-search ${ZSH_CUSTOM:-~/.oh-my-zsh/custom}/plugins/zsh-history-substring-search
